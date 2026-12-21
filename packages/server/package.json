@@ -1,0 +1,17 @@
+{
+  "name": "@tabvault/server",
+  "version": "1.0.0",
+  "type": "module",
+  "bin": {
+    "tabvault": "./dist/cli.js"
+  },
+  "main": "./dist/server.js",
+  "types": "./dist/server.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json && node dist/cli.js --seed-demo"
+  },
+  "dependencies": {
+    "@tabvault/shared": "*"
+  }
+}

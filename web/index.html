@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TabVault — Self-Hosted Research Workspace & Full-Text Tab Archive</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Cpath d='M7 10.5C7 9.1 8.1 8 9.5 8h6.2l2.3 2.5H22.5c1.4 0 2.5 1.1 2.5 2.5v8.5c0 1.4-1.1 2.5-2.5 2.5h-13C8.1 24 7 22.9 7 21.5v-11z' fill='white' fill-opacity='0.95'/%3E%3Crect x='10.5' y='14.5' width='11' height='2' rx='1' fill='%236366f1'/%3E%3Crect x='10.5' y='18.5' width='7.5' height='2' rx='1' fill='%236366f1'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="24" height="24">
+              <rect width="32" height="32" rx="8" fill="url(#tvg)" />
+              <defs>
+                <linearGradient id="tvg" x1="0" y1="0" x2="32" y2="32">
+                  <stop offset="0%" stop-color="#6366f1" />
+                  <stop offset="100%" stop-color="#8b5cf6" />
+                </linearGradient>
+              </defs>
+              <path d="M7 10.5C7 9.1 8.1 8 9.5 8h6.2l2.3 2.5H22.5c1.4 0 2.5 1.1 2.5 2.5v8.5c0 1.4-1.1 2.5-2.5 2.5h-13C8.1 24 7 22.9 7 21.5v-11z" fill="white" />
+              <rect x="10.5" y="14.5" width="11" height="2" rx="1" fill="#6366f1" />
+              <rect x="10.5" y="18.5" width="7.5" height="2" rx="1" fill="#6366f1" />
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">TabVault</div>
+            <div class="brand-sub">Local-First Tab Archive</div>
+          </div>
+        </div>
+        <div class="sidebar-header-actions">
+          <button class="icon-btn" id="themeToggleBtn" title="Toggle theme">◐</button>
+          <button class="icon-btn" id="settingsBtn" title="Connection & Auth Token">⚙</button>
+        </div>
+      </div>
+
+      <div class="stats-grid" id="statsGrid">
+        <div class="stat-pill"><span class="stat-val" id="statWorkspaces">0</span><span class="stat-lbl">Spaces</span></div>
+        <div class="stat-pill"><span class="stat-val" id="statTabs">0</span><span class="stat-lbl">Tabs</span></div>
+        <div class="stat-pill"><span class="stat-val" id="statIndexed">0 KB</span><span class="stat-lbl">Indexed</span></div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">
+          <span>WORKSPACES</span>
+          <button class="text-btn" id="newWorkspaceBtn">+ New</button>
+        </div>
+        <nav class="workspace-nav" id="workspaceNav"></nav>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">
+          <span>TOP TAGS</span>
+          <button class="text-btn hidden" id="clearTagFilterBtn">Clear</button>
+        </div>
+        <div class="tag-cloud" id="tagCloud"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="btn btn-ghost btn-sm" id="importBtn">↑ Import</button>
+        <div class="dropdown">
+          <button class="btn btn-ghost btn-sm" id="exportMenuBtn">↓ Export</button>
+          <div class="dropdown-menu hidden" id="exportMenu">
+            <button data-export="json">TabVault JSON (.json)</button>
+            <button data-export="markdown">Markdown Dossier (.md)</button>
+            <button data-export="html">Browser Bookmarks (.html)</button>
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="seedDemoBtn" title="Load sample workspaces">✨ Demo</button>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <main class="main">
+      <!-- Top Search Bar -->
+      <header class="topbar">
+        <div class="search-wrap">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            id="globalSearchInput"
+            class="search-input"
+            placeholder="Search tabs, full archived page text, notes, domains… (Ctrl+K)"
+            autocomplete="off"
+          />
+          <kbd class="kbd">Ctrl K</kbd>
+        </div>
+        <div class="search-filters">
+          <label class="chip-toggle">
+            <input type="checkbox" id="filterHasNotes" />
+            <span>Has Notes</span>
+          </label>
+          <label class="chip-toggle">
+            <input type="checkbox" id="filterCurrentWs" />
+            <span>This Space</span>
+          </label>
+        </div>
+      </header>
+
+      <!-- Dynamic Content Container -->
+      <section class="content" id="contentArea">
+        <div class="empty-state" id="loadingState">
+          <div class="empty-icon">🗂️</div>
+          <h2>Loading your TabVault…</h2>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Snapshot Reader Drawer -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="drawer hidden" id="readerDrawer" aria-label="Page Snapshot Reader">
+    <div class="drawer-header">
+      <div class="drawer-title-wrap">
+        <h3 id="readerTitle">Snapshot</h3>
+        <a id="readerUrl" href="#" target="_blank" rel="noopener noreferrer" class="drawer-url"></a>
+      </div>
+      <button class="icon-btn" id="closeDrawerBtn" title="Close (Esc)">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="drawer-note-box">
+        <label class="field-label" for="readerNoteInput">Personal Note</label>
+        <textarea id="readerNoteInput" rows="3" placeholder="Add research takeaways, TODOs, or quotes…"></textarea>
+        <div class="drawer-note-actions">
+          <span class="muted small" id="readerMeta"></span>
+          <button class="btn btn-primary btn-sm" id="saveTabNoteBtn">Save Note</button>
+        </div>
+      </div>
+      <div class="reader-section-title">Archived Full-Text Snapshot</div>
+      <article class="reader-text" id="readerText"></article>
+    </div>
+  </aside>
+
+  <!-- Create / Edit Workspace Modal -->
+  <div class="modal-backdrop hidden" id="workspaceModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="wsModalTitle">New Workspace</h3>
+        <button class="icon-btn" data-close-modal="workspaceModal">✕</button>
+      </div>
+      <form id="workspaceForm" class="modal-body">
+        <input type="hidden" id="wsEditId" />
+        <div class="form-row">
+          <div class="form-field" style="width: 82px;">
+            <label class="field-label" for="wsIcon">Icon</label>
+            <input type="text" id="wsIcon" value="🗂️" maxlength="4" />
+          </div>
+          <div class="form-field" style="flex: 1;">
+            <label class="field-label" for="wsName">Workspace Name *</label>
+            <input type="text" id="wsName" required placeholder="e.g. Kubernetes Migration Research" />
+          </div>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="wsDesc">Description</label>
+          <input type="text" id="wsDesc" placeholder="Short summary of this research topic or project" />
+        </div>
+        <div class="form-row">
+          <div class="form-field" style="flex: 1;">
+            <label class="field-label" for="wsTags">Tags (comma separated)</label>
+            <input type="text" id="wsTags" placeholder="selfhosted, sqlite, research" />
+          </div>
+          <div class="form-field" style="width: 110px;">
+            <label class="field-label" for="wsColor">Accent</label>
+            <input type="color" id="wsColor" value="#6366f1" />
+          </div>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="wsNotes">Workspace Notes</label>
+          <textarea id="wsNotes" rows="3" placeholder="Markdown notes, key findings, next steps…"></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="workspaceModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Workspace</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add Tab Modal -->
+  <div class="modal-backdrop hidden" id="addTabModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Add Tab to Workspace</h3>
+        <button class="icon-btn" data-close-modal="addTabModal">✕</button>
+      </div>
+      <form id="addTabForm" class="modal-body">
+        <div class="form-field">
+          <label class="field-label" for="tabUrl">URL *</label>
+          <input type="url" id="tabUrl" required placeholder="https://example.com/article" />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="tabTitle">Title</label>
+          <input type="text" id="tabTitle" placeholder="Article or documentation title" />
+        </div>
+        <div class="form-row">
+          <div class="form-field" style="flex: 1;">
+            <label class="field-label" for="tabGroupTitle">Tab Group (optional)</label>
+            <input type="text" id="tabGroupTitle" placeholder="e.g. Docs, Benchmarks" />
+          </div>
+          <div class="form-field" style="width: 130px;">
+            <label class="field-label" for="tabGroupColor">Group Color</label>
+            <select id="tabGroupColor">
+              <option value="blue">Blue</option>
+              <option value="green">Green</option>
+              <option value="purple">Purple</option>
+              <option value="orange">Orange</option>
+              <option value="cyan">Cyan</option>
+              <option value="pink">Pink</option>
+              <option value="yellow">Yellow</option>
+              <option value="red">Red</option>
+              <option value="grey">Grey</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="tabNote">Note</label>
+          <input type="text" id="tabNote" placeholder="Why did you save this tab?" />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="tabContentText">Page Text / Excerpt (optional, indexed by FTS5)</label>
+          <textarea id="tabContentText" rows="4" placeholder="Paste key paragraphs to make them full-text searchable…"></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="addTabModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Add Tab</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Import Modal -->
+  <div class="modal-backdrop hidden" id="importModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Import into TabVault</h3>
+        <button class="icon-btn" data-close-modal="importModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted small">
+          Supports <strong>TabVault JSON bundles (.json)</strong> and standard
+          <strong>Chrome / Edge / Firefox Bookmarks HTML (.html)</strong>.
+        </p>
+        <div class="form-field">
+          <label class="field-label" for="importFileInput">Choose File</label>
+          <input type="file" id="importFileInput" accept=".json,.html,.htm" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="importModal">Close</button>
+          <button type="button" class="btn btn-primary" id="runImportBtn">Import File</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings / Auth Token Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Server Connection & Extension Setup</h3>
+        <button class="icon-btn" data-close-modal="settingsModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-field">
+          <label class="field-label">Server Endpoint (paste into Browser Extension)</label>
+          <div class="copy-row">
+            <input type="text" id="serverOriginDisplay" readonly />
+            <button type="button" class="btn btn-ghost btn-sm" id="copyOriginBtn">Copy</button>
+          </div>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="authTokenInput">API Token (only needed if TABVAULT_TOKEN is set)</label>
+          <input type="password" id="authTokenInput" placeholder="Enter Bearer token…" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="settingsModal">Close</button>
+          <button type="button" class="btn btn-primary" id="saveSettingsBtn">Save Token</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast hidden" id="toast"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

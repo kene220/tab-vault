@@ -1,0 +1,19 @@
+services:
+  tabvault:
+    build: .
+    image: ghcr.io/kene220/tab-vault:latest
+    container_name: tab-vault
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8787
+      - TABVAULT_DB=/data/tabvault.db
+      # Uncomment to enable Bearer token auth for remote/public deployments:
+      # - TABVAULT_TOKEN=change-me-to-a-long-random-secret
+    volumes:
+      - tabvault_data:/data
+
+volumes:
+  tabvault_data:

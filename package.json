@@ -1,0 +1,31 @@
+{
+  "name": "tab-vault",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-ops self-hosted & Git/WebDAV-synced cross-browser research workspace and full-text tab archive",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build:shared && npm run build:server && npm run build:extension",
+    "build:shared": "npm --workspace=@tabvault/shared run build",
+    "build:server": "npm --workspace=@tabvault/server run build",
+    "build:extension": "npm --workspace=@tabvault/extension run build",
+    "dev:server": "npm --workspace=@tabvault/server run dev",
+    "start": "node packages/server/dist/cli.js",
+    "seed": "node packages/server/dist/cli.js --seed-demo",
+    "typecheck": "npm run build:shared && tsc --noEmit",
+    "test": "npm run build && node --test packages/shared/test/*.test.mjs packages/server/test/*.test.mjs packages/extension/test/*.test.mjs",
+    "package:extension": "npm run build:extension && node scripts/package-extension.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2"
+  },
+  "license": "MIT"
+}

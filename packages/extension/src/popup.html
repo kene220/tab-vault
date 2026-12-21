@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>TabVault</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup">
+    <header class="header">
+      <div class="brand">
+        <span class="logo">🗂️</span>
+        <div>
+          <div class="title">TabVault</div>
+          <div class="subtitle" id="syncBadge">Local Vault</div>
+        </div>
+      </div>
+      <button class="btn-icon" id="quickSyncBtn" title="Sync Now">↻</button>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="save">Save Tabs</button>
+      <button class="tab-btn" data-tab="spaces">Spaces (<span id="spaceCount">0</span>)</button>
+      <button class="tab-btn" data-tab="sync">Sync</button>
+    </nav>
+
+    <!-- Panel 1: Save Tabs -->
+    <section class="panel" id="panel-save">
+      <div class="field">
+        <label for="wsName">Workspace Name</label>
+        <input type="text" id="wsName" placeholder="e.g. Docker Debugging, Rust Research" />
+      </div>
+      <div class="row">
+        <div class="field" style="flex:1;">
+          <label for="wsTags">Tags (comma separated)</label>
+          <input type="text" id="wsTags" placeholder="research, devops" />
+        </div>
+        <div class="field" style="width:130px;">
+          <label for="captureScope">Scope</label>
+          <select id="captureScope">
+            <option value="currentWindow">Current Window</option>
+            <option value="allWindows">All Windows</option>
+            <option value="activeTab">Active Tab Only</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="appendTarget">Or append to existing workspace</label>
+        <select id="appendTarget">
+          <option value="">Create new workspace</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="wsNote">Quick Note (optional)</label>
+        <textarea id="wsNote" rows="2" placeholder="Where you left off…"></textarea>
+      </div>
+
+      <div class="toggles">
+        <label class="toggle">
+          <input type="checkbox" id="extractTextToggle" checked />
+          <span>Extract page text for offline full-text search</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="closeAfterToggle" />
+          <span>Close unpinned tabs after saving (free RAM)</span>
+        </label>
+      </div>
+
+      <button class="btn btn-primary btn-full" id="captureBtn">Archive Workspace</button>
+    </section>
+
+    <!-- Panel 2: Spaces & Search -->
+    <section class="panel hidden" id="panel-spaces">
+      <input
+        type="search"
+        id="searchInput"
+        class="search-box"
+        placeholder="Search titles, URLs, notes & archived page text…"
+      />
+      <div class="list" id="spacesList"></div>
+    </section>
+
+    <!-- Panel 3: Sync -->
+    <section class="panel hidden" id="panel-sync">
+      <div class="field">
+        <label for="deviceName">Device Name</label>
+        <input type="text" id="deviceName" placeholder="Work Laptop" />
+      </div>
+      <div class="field">
+        <label for="syncMode">Sync Backend</label>
+        <select id="syncMode">
+          <option value="local">Local Only (Offline Browser Storage)</option>
+          <option value="server">Self-Hosted TabVault Server (SQLite FTS5)</option>
+          <option value="github">GitHub Private Repo (Zero-Server + Optional E2EE)</option>
+          <option value="webdav">WebDAV (Nextcloud / Alist / Jianguoyun + E2EE)</option>
+        </select>
+      </div>
+
+      <!-- Self-Hosted Server fields -->
+      <div class="backend-fields hidden" id="fields-server">
+        <div class="field">
+          <label for="serverUrl">Server URL</label>
+          <input type="url" id="serverUrl" placeholder="http://localhost:8787" />
+        </div>
+        <div class="field">
+          <label for="serverToken">API Token (optional)</label>
+          <input type="password" id="serverToken" placeholder="TABVAULT_TOKEN" />
+        </div>
+      </div>
+
+      <!-- GitHub Repo fields -->
+      <div class="backend-fields hidden" id="fields-github">
+        <div class="row">
+          <div class="field" style="flex:1;">
+            <label for="ghOwner">Owner</label>
+            <input type="text" id="ghOwner" placeholder="username" />
+          </div>
+          <div class="field" style="flex:1;">
+            <label for="ghRepo">Private Repo</label>
+            <input type="text" id="ghRepo" placeholder="my-tab-vault" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="width:100px;">
+            <label for="ghBranch">Branch</label>
+            <input type="text" id="ghBranch" value="main" />
+          </div>
+          <div class="field" style="flex:1;">
+            <label for="ghPath">File Path</label>
+            <input type="text" id="ghPath" value="tabvault/vault.json" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="ghToken">GitHub Personal Access Token (contents:write)</label>
+          <input type="password" id="ghToken" placeholder="ghp_... or github_pat_..." />
+        </div>
+        <div class="field">
+          <label for="ghPassphrase">E2EE Passphrase (optional AES-256-GCM)</label>
+          <input type="password" id="ghPassphrase" placeholder="Leave blank for plain JSON" />
+        </div>
+      </div>
+
+      <!-- WebDAV fields -->
+      <div class="backend-fields hidden" id="fields-webdav">
+        <div class="field">
+          <label for="davUrl">WebDAV Folder URL</label>
+          <input type="url" id="davUrl" placeholder="https://cloud.example.com/remote.php/dav/files/user/TabVault" />
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1;">
+            <label for="davUser">Username</label>
+            <input type="text" id="davUser" />
+          </div>
+          <div class="field" style="flex:1;">
+            <label for="davPass">App Password</label>
+            <input type="password" id="davPass" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="davPath">File Name</label>
+          <input type="text" id="davPath" value="tabvault.json" />
+        </div>
+        <div class="field">
+          <label for="davPassphrase">E2EE Passphrase (optional AES-256-GCM)</label>
+          <input type="password" id="davPassphrase" placeholder="Leave blank for plain JSON" />
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:8px;">
+        <button class="btn btn-primary" style="flex:1;" id="saveSyncBtn">Save Settings</button>
+        <button class="btn btn-ghost" id="syncNowBtn">Sync Now</button>
+      </div>
+    </section>
+
+    <footer class="status-bar" id="statusBar">Ready</footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
