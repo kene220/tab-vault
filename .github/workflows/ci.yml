@@ -23,7 +23,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Typecheck
         run: npm run typecheck
@@ -44,3 +44,22 @@ jobs:
         with:
           name: tabvault-extensions
           path: release/*.zip
+
+  docker-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t tab-vault:ci .
+
+      - name: Smoke test running container
+        run: |
+          docker run -d --name tabvault-ci -p 8787:8787 -e TABVAULT_TOKEN=ci-secret tab-vault:ci
+          sleep 2
+          curl -fsS http://127.0.0.1:8787/api/health | grep -q '"authRequired":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/workspaces)" = "401"
+          curl -fsS -H "Authorization: Bearer ci-secret" -X POST http://127.0.0.1:8787/api/demo/seed | grep -q '"seeded":3'
+          curl -fsS -H "Authorization: Bearer ci-secret" "http://127.0.0.1:8787/api/search?q=SQLite" | grep -q '"count":'
+          curl -fsS -I http://127.0.0.1:8787/ | grep -iq 'Content-Security-Policy'
+          docker rm -f tabvault-ci

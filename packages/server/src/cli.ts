@@ -1,6 +1,18 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createTabVaultServer, TabVaultStore, buildDemoWorkspaces } from './server.js';
+
+const VERSION = (() => {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version || '1.0.1';
+  } catch {
+    return '1.0.1';
+  }
+})();
 
 function parseArgs(argv: string[]) {
   const args: Record<string, string | boolean> = {};
@@ -26,7 +38,7 @@ function parseArgs(argv: string[]) {
 
 function printHelp(): void {
   console.log(`
-TabVault — Zero-ops self-hosted research workspace & full-text tab archive
+TabVault v${VERSION} — Zero-ops self-hosted research workspace & full-text tab archive
 
 Usage:
   tabvault [options]
@@ -48,11 +60,17 @@ if (args.help) {
   process.exit(0);
 }
 if (args.version) {
-  console.log('tab-vault 1.0.0');
+  console.log(`tab-vault ${VERSION}`);
   process.exit(0);
 }
 
-const port = Number(args.port || process.env.PORT || 8787);
+const portRaw = args.port ?? process.env.PORT ?? '8787';
+const port = Number(portRaw);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  console.error(`[TabVault] Invalid --port value "${portRaw}". Expected an integer between 1 and 65535.`);
+  process.exit(1);
+}
+
 const host = String(args.host || process.env.HOST || '127.0.0.1');
 const dbPath = String(args.db || process.env.TABVAULT_DB || path.resolve(process.cwd(), 'data/tabvault.db'));
 const token = typeof args.token === 'string'
@@ -71,8 +89,18 @@ if (args['seed-demo'] && store.getStats().totalWorkspaces === 0) {
 
 const server = createTabVaultServer({ store, token });
 
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`[TabVault] Port ${port} is already in use on ${host}. Try passing --port <other>.`);
+  } else {
+    console.error(`[TabVault] Failed to start server: ${err.message}`);
+  }
+  store.close();
+  process.exit(1);
+});
+
 server.listen(port, host, () => {
-  console.log(`\n  🗂️  TabVault Server v1.0.0`);
+  console.log(`\n  🗂️  TabVault Server v${VERSION}`);
   console.log(`  ─────────────────────────────────────────────`);
   console.log(`  Dashboard : http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
   console.log(`  Database  : ${dbPath}`);

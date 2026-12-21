@@ -26,6 +26,7 @@ export interface BrowserApi {
   tabs: {
     query(queryInfo: Record<string, unknown>): Promise<BrowserTab[]>;
     create(createProperties: Record<string, unknown>): Promise<BrowserTab>;
+    update?(tabId: number, updateProperties: Record<string, unknown>): Promise<BrowserTab>;
     remove(tabIds: number | number[]): Promise<void>;
     group?(options: { tabIds: number[]; createProperties?: { windowId?: number } }): Promise<number>;
   };

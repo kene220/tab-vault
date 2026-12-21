@@ -6,9 +6,11 @@ import {
   createId,
   deduplicateWorkspaceTabs,
   extractDomain,
+  isSafeHttpUrl,
   mergeVaultBundles,
   normalizeTags,
   normalizeWorkspace,
+  sanitizeGroupColor,
   truncateText,
   type SavedTab,
   type SearchHit,
@@ -54,11 +56,24 @@ interface TabRow {
   saved_at: string;
 }
 
+const MARK_START = '\u0001';
+const MARK_END = '\u0002';
+
 function escapeHtmlSnippet(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+function renderEscapedFtsSnippet(raw: string): string {
+  return escapeHtmlSnippet(raw)
+    .replaceAll(MARK_START, '<mark>')
+    .replaceAll(MARK_END, '</mark>');
+}
+
+function stripSentinels(text: string): string {
+  return text.replace(/[\u0001\u0002]/g, '');
 }
 
 function highlightMatch(text: string, terms: string[], maxLen = 190): string {
@@ -140,7 +155,7 @@ export class TabVaultStore {
       CREATE INDEX IF NOT EXISTS idx_workspaces_updated ON workspaces(updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS tabs (
-        id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
         workspace_id TEXT NOT NULL,
         url TEXT NOT NULL,
         title TEXT NOT NULL,
@@ -155,6 +170,7 @@ export class TabVaultStore {
         excerpt TEXT NOT NULL DEFAULT '',
         content_text TEXT NOT NULL DEFAULT '',
         saved_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, id),
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
       );
 
@@ -353,21 +369,21 @@ export class TabVaultStore {
       if (!ws.deletedAt) {
         for (let i = 0; i < ws.tabs.length; i++) {
           const tab = ws.tabs[i];
-          const contentText = truncateText(tab.contentText, 24_000);
-          const excerpt = tab.excerpt || buildExcerpt(contentText);
+          const contentText = stripSentinels(truncateText(tab.contentText, 24_000));
+          const excerpt = stripSentinels(tab.excerpt || buildExcerpt(contentText));
           insertTab.run(
             tab.id,
             ws.id,
             tab.url,
-            tab.title,
+            stripSentinels(tab.title),
             tab.domain || extractDomain(tab.url),
             tab.favIconUrl ?? '',
             tab.pinned ? 1 : 0,
             tab.groupId ?? null,
             tab.groupTitle ?? null,
-            tab.groupColor ?? null,
+            sanitizeGroupColor(tab.groupColor),
             i,
-            tab.note ?? '',
+            stripSentinels(tab.note ?? ''),
             excerpt,
             contentText,
             tab.savedAt,
@@ -375,13 +391,13 @@ export class TabVaultStore {
           insertFts.run(
             tab.id,
             ws.id,
-            tab.title,
+            stripSentinels(tab.title),
             tab.url,
             tab.domain || extractDomain(tab.url),
-            tab.note ?? '',
+            stripSentinels(tab.note ?? ''),
             contentText,
             tagsFlat,
-            ws.name,
+            stripSentinels(ws.name),
           );
         }
       }
@@ -423,9 +439,16 @@ export class TabVaultStore {
     const existing = this.getWorkspace(workspaceId);
     if (!existing || existing.deletedAt) return null;
 
+    const validTabs = newTabs.filter((t) => Boolean(t && typeof t.url === 'string' && isSafeHttpUrl(t.url)));
+    if (validTabs.length === 0) {
+      throw Object.assign(new Error('All supplied tab URLs must use http:// or https://.'), {
+        statusCode: 400,
+      });
+    }
+
     const combined = [
       ...existing.tabs,
-      ...newTabs.map((t, idx) => ({
+      ...validTabs.map((t, idx) => ({
         ...t,
         id: t.id || createId('tab'),
         position: existing.tabs.length + idx,
@@ -564,6 +587,10 @@ export class TabVaultStore {
     }
 
     const tagFilter = options.tag?.trim().toLowerCase();
+    if (tagFilter) {
+      whereClauses.push('EXISTS (SELECT 1 FROM json_each(w.tags_json) WHERE value = ?)');
+      params.push(tagFilter);
+    }
 
     // If no search query, return recent filtered tabs
     if (terms.length === 0) {
@@ -577,7 +604,7 @@ export class TabVaultStore {
            ORDER BY t.saved_at DESC
            LIMIT ? OFFSET ?`,
         )
-        .all(...params, limit * 2, offset) as unknown as Array<
+        .all(...params, limit, offset) as unknown as Array<
         TabRow & {
           workspace_name: string;
           workspace_color: string;
@@ -586,7 +613,7 @@ export class TabVaultStore {
         }
       >;
 
-      return this.finalizeHits(rows, [], tagFilter, limit);
+      return this.finalizeHits(rows, [], limit);
     }
 
     // Use FTS5 trigram when every token is >= 3 chars (optimal speed & BM25 ranking)
@@ -603,15 +630,15 @@ export class TabVaultStore {
             `SELECT t.*, w.name AS workspace_name, w.color AS workspace_color,
                     w.icon AS workspace_icon, w.tags_json,
                     bm25(tabs_fts, 0.0, 0.0, 5.0, 2.5, 2.0, 4.0, 1.5, 3.0, 3.5) AS rank_score,
-                    snippet(tabs_fts, 6, '<mark>', '</mark>', '…', 20) AS fts_snippet
+                    snippet(tabs_fts, 6, '${MARK_START}', '${MARK_END}', '…', 64) AS fts_snippet
              FROM tabs_fts
-             JOIN tabs t ON t.id = tabs_fts.tab_id
+             JOIN tabs t ON t.id = tabs_fts.tab_id AND t.workspace_id = tabs_fts.workspace_id
              JOIN workspaces w ON w.id = t.workspace_id
              WHERE tabs_fts MATCH ? AND ${whereClauses.join(' AND ')}
              ORDER BY rank_score ASC
              LIMIT ? OFFSET ?`,
           )
-          .all(ftsQuery, ...params, limit * 2, offset) as unknown as Array<
+          .all(ftsQuery, ...params, limit, offset) as unknown as Array<
           TabRow & {
             workspace_name: string;
             workspace_color: string;
@@ -622,7 +649,7 @@ export class TabVaultStore {
           }
         >;
 
-        return this.finalizeHits(rows, terms, tagFilter, limit);
+        return this.finalizeHits(rows, terms, limit);
       } catch {
         // Gracefully fall back to LIKE search on any unexpected FTS expression edge case
       }
@@ -651,7 +678,7 @@ export class TabVaultStore {
          ORDER BY t.saved_at DESC
          LIMIT ? OFFSET ?`,
       )
-      .all(...params, ...likeParams, limit * 2, offset) as unknown as Array<
+      .all(...params, ...likeParams, limit, offset) as unknown as Array<
       TabRow & {
         workspace_name: string;
         workspace_color: string;
@@ -662,7 +689,7 @@ export class TabVaultStore {
       }
     >;
 
-    return this.finalizeHits(rows, terms, tagFilter, limit);
+    return this.finalizeHits(rows, terms, limit);
   }
 
   private finalizeHits(
@@ -677,7 +704,6 @@ export class TabVaultStore {
       }
     >,
     terms: string[],
-    tagFilter: string | undefined,
     limit: number,
   ): SearchHit[] {
     const hits: SearchHit[] = [];
@@ -689,21 +715,18 @@ export class TabVaultStore {
       } catch {
         tags = [];
       }
-      if (tagFilter && !tags.includes(tagFilter)) {
-        continue;
-      }
 
       let snippet = '';
       if (terms.length > 0) {
-        if (row.fts_snippet && row.fts_snippet.includes('<mark>')) {
-          snippet = row.fts_snippet;
-        } else if (row.note && terms.some((t) => row.note.toLowerCase().includes(t.toLowerCase()))) {
+        if (row.note && terms.some((t) => row.note.toLowerCase().includes(t.toLowerCase()))) {
           snippet = highlightMatch(row.note, terms);
         } else if (
           row.content_text &&
           terms.some((t) => row.content_text.toLowerCase().includes(t.toLowerCase()))
         ) {
           snippet = highlightMatch(row.content_text, terms);
+        } else if (row.fts_snippet && row.fts_snippet.includes(MARK_START)) {
+          snippet = renderEscapedFtsSnippet(row.fts_snippet);
         } else {
           snippet = highlightMatch(row.excerpt || row.content_text || row.url, terms);
         }

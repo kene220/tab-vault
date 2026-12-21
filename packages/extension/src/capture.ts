@@ -3,7 +3,9 @@ import {
   createId,
   deduplicateWorkspaceTabs,
   extractDomain,
+  isSafeHttpUrl,
   normalizeTags,
+  sanitizeGroupColor,
   truncateText,
   type SavedTab,
   type TabGroupColor,
@@ -25,22 +27,8 @@ export interface CaptureOptions {
   deviceName?: string;
 }
 
-const VALID_GROUP_COLORS = new Set<TabGroupColor>([
-  'grey',
-  'blue',
-  'red',
-  'yellow',
-  'green',
-  'pink',
-  'purple',
-  'cyan',
-  'orange',
-]);
-
-function isCapturableUrl(url: string | undefined): url is string {
-  if (!url) return false;
-  return /^https?:\/\//i.test(url);
-}
+const EXTRACT_CONCURRENCY = 6;
+const EXTRACT_TIMEOUT_MS = 2500;
 
 /**
  * Executed in-page via chrome.scripting.executeScript to extract clean,
@@ -77,14 +65,30 @@ async function tryExtractTabText(tabId: number): Promise<string> {
   const api = getBrowser();
   if (!api.scripting) return '';
   try {
-    const results = await api.scripting.executeScript({
-      target: { tabId },
-      func: extractReadablePageText,
-    });
-    return typeof results?.[0]?.result === 'string' ? results[0].result : '';
+    const timeoutPromise = new Promise<string>((resolve) =>
+      setTimeout(() => resolve(''), EXTRACT_TIMEOUT_MS),
+    );
+    const execPromise = api.scripting
+      .executeScript({
+        target: { tabId },
+        func: extractReadablePageText,
+      })
+      .then((results) => (typeof results?.[0]?.result === 'string' ? results[0].result : ''))
+      .catch(() => '');
+    return await Promise.race([execPromise, timeoutPromise]);
   } catch {
     return '';
   }
+}
+
+async function extractTextsInBatches(tabIds: number[]): Promise<Map<number, string>> {
+  const results = new Map<number, string>();
+  for (let i = 0; i < tabIds.length; i += EXTRACT_CONCURRENCY) {
+    const slice = tabIds.slice(i, i + EXTRACT_CONCURRENCY);
+    const texts = await Promise.all(slice.map((id) => tryExtractTabText(id)));
+    slice.forEach((id, idx) => results.set(id, texts[idx]));
+  }
+  return results;
 }
 
 export async function captureWorkspaceFromBrowser(
@@ -114,22 +118,37 @@ export async function captureWorkspaceFromBrowser(
     }
   }
 
+  const capturableTabs = rawTabs.filter((t) => isSafeHttpUrl(t.url || t.pendingUrl));
+  if (capturableTabs.length === 0) {
+    throw new Error('No http/https tabs found to capture in the selected scope.');
+  }
+
+  const extractedByTabId = options.extractText
+    ? await extractTextsInBatches(
+        capturableTabs
+          .map((t) => t.id)
+          .filter((id): id is number => typeof id === 'number'),
+      )
+    : new Map<number, string>();
+
   const now = new Date().toISOString();
   const capturedTabIds: number[] = [];
   const usedGroups = new Map<string, TabGroupMeta>();
   const savedTabs: SavedTab[] = [];
 
-  for (const tab of rawTabs) {
-    const url = tab.url || tab.pendingUrl;
-    if (!isCapturableUrl(url)) continue;
+  for (const tab of capturableTabs) {
+    const url = (tab.url || tab.pendingUrl)!;
 
     let groupMeta: TabGroupMeta | null = null;
-    if (typeof tab.groupId === 'number' && tab.groupId >= 0 && groupMap.has(tab.groupId)) {
+    if (
+      !tab.pinned &&
+      typeof tab.groupId === 'number' &&
+      tab.groupId >= 0 &&
+      groupMap.has(tab.groupId)
+    ) {
       const rawGroup = groupMap.get(tab.groupId)!;
       const stableGroupId = `grp_${rawGroup.id}`;
-      const color = VALID_GROUP_COLORS.has(rawGroup.color as TabGroupColor)
-        ? (rawGroup.color as TabGroupColor)
-        : 'blue';
+      const color: TabGroupColor = sanitizeGroupColor(rawGroup.color) ?? 'blue';
       groupMeta = {
         id: stableGroupId,
         title: rawGroup.title?.trim() || 'Group',
@@ -139,17 +158,15 @@ export async function captureWorkspaceFromBrowser(
       usedGroups.set(stableGroupId, groupMeta);
     }
 
-    let contentText = '';
-    if (options.extractText && typeof tab.id === 'number') {
-      contentText = truncateText(await tryExtractTabText(tab.id), 18_000);
-    }
+    const rawText = typeof tab.id === 'number' ? extractedByTabId.get(tab.id) || '' : '';
+    const contentText = truncateText(rawText, 18_000);
 
     savedTabs.push({
       id: createId('tab'),
       url,
       title: (tab.title || url).trim(),
       domain: extractDomain(url),
-      favIconUrl: tab.favIconUrl?.startsWith('http') ? tab.favIconUrl : undefined,
+      favIconUrl: isSafeHttpUrl(tab.favIconUrl) ? tab.favIconUrl : undefined,
       pinned: Boolean(tab.pinned),
       groupId: groupMeta?.id ?? null,
       groupTitle: groupMeta?.title ?? null,
@@ -164,10 +181,6 @@ export async function captureWorkspaceFromBrowser(
     if (typeof tab.id === 'number') {
       capturedTabIds.push(tab.id);
     }
-  }
-
-  if (savedTabs.length === 0) {
-    throw new Error('No http/https tabs found to capture in the selected scope.');
   }
 
   const workspace = deduplicateWorkspaceTabs({
@@ -188,16 +201,23 @@ export async function captureWorkspaceFromBrowser(
   });
 
   if (options.closeAfterSave && capturedTabIds.length > 0) {
-    // Open a blank tab first if we are closing every tab in the current window
-    const unpinnedToClose = rawTabs
-      .filter((t) => typeof t.id === 'number' && capturedTabIds.includes(t.id) && !t.pinned)
-      .map((t) => t.id as number);
-
-    if (unpinnedToClose.length > 0) {
-      if (unpinnedToClose.length === rawTabs.length) {
-        await api.tabs.create({ active: true });
+    // Group unpinned tabs to close by windowId so we only spawn a fallback tab
+    // in windows where EVERY tab is being closed.
+    const toCloseByWindow = new Map<number, number[]>();
+    for (const t of capturableTabs) {
+      if (typeof t.id === 'number' && !t.pinned) {
+        const arr = toCloseByWindow.get(t.windowId) ?? [];
+        arr.push(t.id);
+        toCloseByWindow.set(t.windowId, arr);
       }
-      await api.tabs.remove(unpinnedToClose);
+    }
+
+    for (const [windowId, ids] of toCloseByWindow.entries()) {
+      const allWindowTabs = await api.tabs.query({ windowId });
+      if (ids.length >= allWindowTabs.length) {
+        await api.tabs.create({ windowId, active: true });
+      }
+      await api.tabs.remove(ids);
     }
   }
 
@@ -209,7 +229,8 @@ export async function restoreWorkspaceToBrowser(
   inNewWindow = true,
 ): Promise<{ restoredCount: number }> {
   const api = getBrowser();
-  if (!workspace.tabs || workspace.tabs.length === 0) {
+  const safeTabs = (workspace.tabs || []).filter((t) => isSafeHttpUrl(t.url));
+  if (safeTabs.length === 0) {
     return { restoredCount: 0 };
   }
 
@@ -222,18 +243,26 @@ export async function restoreWorkspaceToBrowser(
   let firstCreatedTab: BrowserTab | undefined;
   if (inNewWindow) {
     const win = await api.windows.create({
-      url: workspace.tabs[0].url,
+      url: safeTabs[0].url,
       focused: true,
     });
     targetWindowId = win.id;
     firstCreatedTab = win.tabs?.[0];
+    if (safeTabs[0].pinned && typeof firstCreatedTab?.id === 'number' && api.tabs.update) {
+      try {
+        await api.tabs.update(firstCreatedTab.id, { pinned: true });
+      } catch {
+        // Ignore if pinning fails
+      }
+    }
   } else {
     const win = await api.windows.getCurrent();
     targetWindowId = win.id;
   }
 
   const recordGroup = (tab: SavedTab, createdTabId?: number) => {
-    if (!tab.groupTitle || typeof createdTabId !== 'number') return;
+    // Chromium throws if you try to place a pinned tab into a tab group
+    if (tab.pinned || !tab.groupTitle || typeof createdTabId !== 'number') return;
     const key = `${tab.groupTitle}::${tab.groupColor || 'blue'}`;
     const entry: { title: string; color: string; tabIds: number[] } = createdTabsByGroup.get(key) ?? {
       title: tab.groupTitle,
@@ -245,12 +274,12 @@ export async function restoreWorkspaceToBrowser(
   };
 
   if (inNewWindow && firstCreatedTab) {
-    recordGroup(workspace.tabs[0], firstCreatedTab.id);
+    recordGroup(safeTabs[0], firstCreatedTab.id);
   }
 
   const startIndex = inNewWindow ? 1 : 0;
-  for (let i = startIndex; i < workspace.tabs.length; i++) {
-    const tab = workspace.tabs[i];
+  for (let i = startIndex; i < safeTabs.length; i++) {
+    const tab = safeTabs[i];
     const created = await api.tabs.create({
       windowId: targetWindowId,
       url: tab.url,
@@ -278,5 +307,5 @@ export async function restoreWorkspaceToBrowser(
     }
   }
 
-  return { restoredCount: workspace.tabs.length };
+  return { restoredCount: safeTabs.length };
 }

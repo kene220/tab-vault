@@ -4,6 +4,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 const root = path.resolve(import.meta.dirname);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const VERSION = pkg.version || '1.0.1';
 const distChrome = path.join(root, 'dist/chrome');
 const distFirefox = path.join(root, 'dist/firefox');
 
@@ -107,7 +109,7 @@ function baseManifest() {
     manifest_version: 3,
     name: 'TabVault — Research Workspace & Full-Text Tab Archive',
     short_name: 'TabVault',
-    version: '1.0.0',
+    version: VERSION,
     description:
       'Archive browser tab groups with full-text page snapshots & sync via self-hosted SQLite server, GitHub repo, or WebDAV.',
     permissions: ['tabs', 'tabGroups', 'storage', 'scripting', 'contextMenus', 'alarms'],
@@ -184,7 +186,7 @@ async function buildTarget(outDir, target) {
     };
     manifest.browser_specific_settings = {
       gecko: {
-        id: 'tabvault@open-source.local',
+        id: 'tabvault@kene220.github.io',
         strict_min_version: '121.0',
       },
     };

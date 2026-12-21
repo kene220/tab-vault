@@ -13,12 +13,48 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+const ALLOWED_GROUP_COLORS = new Set([
+  'grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange',
+]);
+
 function escapeHtml(str = '') {
   return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function safeHref(url) {
+  if (!url || typeof url !== 'string') return '#';
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : '#';
+  } catch {
+    return '#';
+  }
+}
+
+function safeHexColor(color, fallback = '#6366f1') {
+  return typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color.trim())
+    ? color.trim()
+    : fallback;
+}
+
+function safeGroupColor(color) {
+  return typeof color === 'string' && ALLOWED_GROUP_COLORS.has(color) ? color : 'grey';
+}
+
+function safeSnippetHtml(raw = '') {
+  // Defense-in-depth: allow ONLY literal <mark> and </mark> tags
+  const OPEN = '\u0001MARK\u0001';
+  const CLOSE = '\u0002MARK\u0002';
+  const normalized = String(raw)
+    .replaceAll('<mark>', OPEN)
+    .replaceAll('</mark>', CLOSE);
+  return escapeHtml(normalized)
+    .replaceAll(OPEN, '<mark>')
+    .replaceAll(CLOSE, '</mark>');
 }
 
 function formatSize(chars) {
@@ -136,7 +172,7 @@ function renderSidebar() {
         const isActive = !state.searchQuery.trim() && ws.id === state.selectedWorkspaceId;
         return `
           <button class="ws-item ${isActive ? 'active' : ''}" data-ws-id="${escapeHtml(ws.id)}">
-            <span class="ws-dot" style="background:${escapeHtml(ws.color || '#6366f1')}"></span>
+            <span class="ws-dot" style="background:${safeHexColor(ws.color)}"></span>
             <span>${escapeHtml(ws.icon || '🗂️')}</span>
             <span class="ws-item-name">${ws.pinned ? '📌 ' : ''}${escapeHtml(ws.name)}</span>
             <span class="ws-count">${ws.tabs.length}</span>
@@ -225,7 +261,7 @@ function renderWorkspaceView() {
             (grp) => `
           <div class="group-block">
             <div class="group-header">
-              <span class="group-badge group-${escapeHtml(grp.color)}">● ${escapeHtml(grp.title)}</span>
+              <span class="group-badge group-${safeGroupColor(grp.color)}">● ${escapeHtml(grp.title)}</span>
               <span class="muted small">${grp.tabs.length} tab${grp.tabs.length === 1 ? '' : 's'}</span>
             </div>
             <div class="tab-list">
@@ -239,7 +275,7 @@ function renderWorkspaceView() {
   container.innerHTML = `
     <div class="ws-hero">
       <div class="ws-hero-left">
-        <div class="ws-hero-icon" style="background:${escapeHtml(ws.color || '#6366f1')}22;border:1px solid ${escapeHtml(ws.color || '#6366f1')}55;">
+        <div class="ws-hero-icon" style="background:${safeHexColor(ws.color)}22;border:1px solid ${safeHexColor(ws.color)}55;">
           ${escapeHtml(ws.icon || '🗂️')}
         </div>
         <div>
@@ -281,22 +317,33 @@ function renderWorkspaceView() {
     if (ws.tabs.length > 8 && !confirm(`Open all ${ws.tabs.length} tabs in new browser tabs?`)) {
       return;
     }
-    ws.tabs.forEach((t) => window.open(t.url, '_blank', 'noopener'));
+    ws.tabs.forEach((t) => {
+      const target = safeHref(t.url);
+      if (target !== '#') window.open(target, '_blank', 'noopener,noreferrer');
+    });
   });
   $('deleteWsBtn')?.addEventListener('click', async () => {
     if (!confirm(`Delete workspace "${ws.name}"?`)) return;
-    await api(`/api/workspaces/${encodeURIComponent(ws.id)}`, { method: 'DELETE' });
-    showToast('Workspace deleted');
-    await refreshAll();
+    try {
+      await api(`/api/workspaces/${encodeURIComponent(ws.id)}`, { method: 'DELETE' });
+      showToast('Workspace deleted');
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message);
+    }
   });
   $('saveWsNotesBtn')?.addEventListener('click', async () => {
-    const notes = $('wsNotesInline').value;
-    await api(`/api/workspaces/${encodeURIComponent(ws.id)}`, {
-      method: 'PATCH',
-      body: { notes },
-    });
-    showToast('Workspace notes saved');
-    await refreshAll();
+    try {
+      const notes = $('wsNotesInline').value;
+      await api(`/api/workspaces/${encodeURIComponent(ws.id)}`, {
+        method: 'PATCH',
+        body: { notes },
+      });
+      showToast('Workspace notes saved');
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   bindTabCardEvents(ws);
@@ -304,16 +351,18 @@ function renderWorkspaceView() {
 
 function renderTabCard(workspaceId, tab) {
   const initial = (tab.domain || '?').slice(0, 1).toUpperCase();
-  const faviconHtml = tab.favIconUrl
-    ? `<img src="${escapeHtml(tab.favIconUrl)}" alt="" onerror="this.remove();" />`
+  const safeIcon = safeHref(tab.favIconUrl);
+  const faviconHtml = safeIcon !== '#'
+    ? `<img src="${escapeHtml(safeIcon)}" alt="" data-fallback-initial="${escapeHtml(initial)}" />`
     : escapeHtml(initial);
+  const safeUrl = safeHref(tab.url);
 
   return `
     <div class="tab-card" data-tab-id="${escapeHtml(tab.id)}">
       <div class="tab-card-top">
         <div class="favicon">${faviconHtml}</div>
         <div class="tab-title-wrap">
-          <a class="tab-title" href="${escapeHtml(tab.url)}" target="_blank" rel="noopener noreferrer">
+          <a class="tab-title" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">
             ${tab.pinned ? '📌 ' : ''}${escapeHtml(tab.title)}
           </a>
           <div class="tab-domain">
@@ -338,6 +387,12 @@ function renderTabCard(workspaceId, tab) {
 }
 
 function bindTabCardEvents(ws) {
+  document.querySelectorAll('.favicon img[data-fallback-initial]').forEach((img) => {
+    img.addEventListener('error', () => {
+      const parent = img.parentElement;
+      if (parent) parent.textContent = img.dataset.fallbackInitial || '?';
+    });
+  });
   document.querySelectorAll('[data-read-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = ws.tabs.find((t) => t.id === btn.dataset.readTab);
@@ -346,12 +401,16 @@ function bindTabCardEvents(ws) {
   });
   document.querySelectorAll('[data-delete-tab]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const tabId = btn.dataset.deleteTab;
-      await api(`/api/workspaces/${encodeURIComponent(ws.id)}/tabs/${encodeURIComponent(tabId)}`, {
-        method: 'DELETE',
-      });
-      showToast('Tab removed');
-      await refreshAll();
+      try {
+        const tabId = btn.dataset.deleteTab;
+        await api(`/api/workspaces/${encodeURIComponent(ws.id)}/tabs/${encodeURIComponent(tabId)}`, {
+          method: 'DELETE',
+        });
+        showToast('Tab removed');
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message);
+      }
     });
   });
 }
@@ -403,7 +462,7 @@ function renderSearchResults() {
           (hit) => `
         <div class="hit-card">
           <div class="hit-top">
-            <a class="tab-title" href="${escapeHtml(hit.url)}" target="_blank" rel="noopener noreferrer">
+            <a class="tab-title" href="${escapeHtml(safeHref(hit.url))}" target="_blank" rel="noopener noreferrer">
               ${escapeHtml(hit.title)}
             </a>
             <button class="hit-ws-badge" data-jump-ws="${escapeHtml(hit.workspaceId)}">
@@ -416,7 +475,7 @@ function renderSearchResults() {
             <span>· ${escapeHtml(formatDate(hit.savedAt))}</span>
           </div>
           ${hit.note ? `<div class="tab-note">${escapeHtml(hit.note)}</div>` : ''}
-          <div class="hit-snippet">${hit.snippet}</div>
+          <div class="hit-snippet">${safeSnippetHtml(hit.snippet)}</div>
         </div>
       `,
         )
@@ -441,7 +500,7 @@ function openReaderDrawer(workspaceId, tab) {
   state.readerTarget = { workspaceId, tab };
   $('readerTitle').textContent = tab.title;
   $('readerUrl').textContent = tab.url;
-  $('readerUrl').href = tab.url;
+  $('readerUrl').href = safeHref(tab.url);
   $('readerNoteInput').value = tab.note || '';
   $('readerMeta').textContent = `${tab.domain} · Saved ${formatDate(tab.savedAt)}`;
   $('readerText').textContent =
@@ -470,17 +529,45 @@ function openWorkspaceModal(existing = null) {
   setTimeout(() => $('wsName').focus(), 20);
 }
 
-function downloadExport(format, workspaceId = null) {
-  const params = new URLSearchParams({ format });
-  if (workspaceId) params.set('workspaceId', workspaceId);
-  if (state.token) params.set('token', state.token);
-  window.location.href = `/api/export?${params.toString()}`;
+async function downloadExport(format, workspaceId = null) {
+  try {
+    const params = new URLSearchParams({ format });
+    if (workspaceId) params.set('workspaceId', workspaceId);
+    const headers = {};
+    if (state.token) {
+      headers['Authorization'] = `Bearer ${state.token}`;
+    }
+    const res = await fetch(`/api/export?${params.toString()}`, { headers });
+    if (res.status === 401) {
+      openModal('settingsModal');
+      throw new Error('Authentication required.');
+    }
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    const blob = await res.blob();
+    const extMap = { markdown: 'md', md: 'md', html: 'html', bookmarks: 'html', json: 'json' };
+    const ext = extMap[format] || 'json';
+    const filename = `tabvault-export.${ext}`;
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  } catch (err) {
+    showToast(err.message);
+  }
 }
 
 async function seedDemo() {
-  await api('/api/demo/seed', { method: 'POST' });
-  showToast('Demo workspaces loaded — try searching "SQLite" or "自托管"!');
-  await refreshAll();
+  try {
+    await api('/api/demo/seed', { method: 'POST' });
+    showToast('Demo workspaces loaded — try searching "SQLite" or "自托管"!');
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message);
+  }
 }
 
 function initTheme() {
@@ -551,15 +638,19 @@ function initEvents() {
   // Save tab note from reader drawer
   $('saveTabNoteBtn').addEventListener('click', async () => {
     if (!state.readerTarget) return;
-    const { workspaceId, tab } = state.readerTarget;
-    const note = $('readerNoteInput').value;
-    await api(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/tabs/${encodeURIComponent(tab.id)}`,
-      { method: 'PATCH', body: { note } },
-    );
-    showToast('Tab note saved');
-    closeReaderDrawer();
-    await refreshAll();
+    try {
+      const { workspaceId, tab } = state.readerTarget;
+      const note = $('readerNoteInput').value;
+      await api(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/tabs/${encodeURIComponent(tab.id)}`,
+        { method: 'PATCH', body: { note } },
+      );
+      showToast('Tab note saved');
+      closeReaderDrawer();
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   // New workspace
@@ -567,51 +658,59 @@ function initEvents() {
 
   $('workspaceForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const editId = $('wsEditId').value.trim();
-    const body = {
-      icon: $('wsIcon').value.trim() || '🗂️',
-      name: $('wsName').value.trim(),
-      description: $('wsDesc').value.trim(),
-      tags: $('wsTags')
-        .value.split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      color: $('wsColor').value,
-      notes: $('wsNotes').value,
-    };
+    try {
+      const editId = $('wsEditId').value.trim();
+      const body = {
+        icon: $('wsIcon').value.trim() || '🗂️',
+        name: $('wsName').value.trim(),
+        description: $('wsDesc').value.trim(),
+        tags: $('wsTags')
+          .value.split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        color: $('wsColor').value,
+        notes: $('wsNotes').value,
+      };
 
-    if (editId) {
-      await api(`/api/workspaces/${encodeURIComponent(editId)}`, { method: 'PATCH', body });
-      showToast('Workspace updated');
-    } else {
-      const res = await api('/api/workspaces', { method: 'POST', body });
-      state.selectedWorkspaceId = res.workspace.id;
-      showToast('Workspace created');
+      if (editId) {
+        await api(`/api/workspaces/${encodeURIComponent(editId)}`, { method: 'PATCH', body });
+        showToast('Workspace updated');
+      } else {
+        const res = await api('/api/workspaces', { method: 'POST', body });
+        state.selectedWorkspaceId = res.workspace.id;
+        showToast('Workspace created');
+      }
+      closeModal('workspaceModal');
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message);
     }
-    closeModal('workspaceModal');
-    await refreshAll();
   });
 
   // Add tab form
   $('addTabForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!state.selectedWorkspaceId) return;
-    const tab = {
-      url: $('tabUrl').value.trim(),
-      title: $('tabTitle').value.trim() || $('tabUrl').value.trim(),
-      groupTitle: $('tabGroupTitle').value.trim() || null,
-      groupColor: $('tabGroupTitle').value.trim() ? $('tabGroupColor').value : null,
-      note: $('tabNote').value.trim(),
-      contentText: $('tabContentText').value.trim(),
-    };
-    await api(`/api/workspaces/${encodeURIComponent(state.selectedWorkspaceId)}/tabs`, {
-      method: 'POST',
-      body: { tab },
-    });
-    $('addTabForm').reset();
-    closeModal('addTabModal');
-    showToast('Tab added & indexed');
-    await refreshAll();
+    try {
+      const tab = {
+        url: $('tabUrl').value.trim(),
+        title: $('tabTitle').value.trim() || $('tabUrl').value.trim(),
+        groupTitle: $('tabGroupTitle').value.trim() || null,
+        groupColor: $('tabGroupTitle').value.trim() ? $('tabGroupColor').value : null,
+        note: $('tabNote').value.trim(),
+        contentText: $('tabContentText').value.trim(),
+      };
+      await api(`/api/workspaces/${encodeURIComponent(state.selectedWorkspaceId)}/tabs`, {
+        method: 'POST',
+        body: { tab },
+      });
+      $('addTabForm').reset();
+      closeModal('addTabModal');
+      showToast('Tab added & indexed');
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   // Export dropdown
@@ -632,16 +731,20 @@ function initEvents() {
       showToast('Please select a .json or .html file');
       return;
     }
-    const text = await file.text();
-    const isHtml = file.name.toLowerCase().endsWith('.html') || file.name.toLowerCase().endsWith('.htm');
-    const res = await api('/api/import', {
-      method: 'POST',
-      headers: { 'Content-Type': isHtml ? 'text/html; charset=utf-8' : 'application/json' },
-      body: text,
-    });
-    closeModal('importModal');
-    showToast(`Imported ${res.importedWorkspaces} workspace(s)`);
-    await refreshAll();
+    try {
+      const text = await file.text();
+      const isHtml = file.name.toLowerCase().endsWith('.html') || file.name.toLowerCase().endsWith('.htm');
+      const res = await api('/api/import', {
+        method: 'POST',
+        headers: { 'Content-Type': isHtml ? 'text/html; charset=utf-8' : 'application/json' },
+        body: text,
+      });
+      closeModal('importModal');
+      showToast(`Imported ${res.importedWorkspaces} workspace(s)`);
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   // Demo seed

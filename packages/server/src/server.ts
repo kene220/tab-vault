@@ -41,8 +41,19 @@ function defaultWebDir(): string {
   return path.resolve(process.cwd(), 'web');
 }
 
+const SERVER_VERSION = (() => {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version || '1.0.1';
+  } catch {
+    return '1.0.1';
+  }
+})();
+
 function setCommonHeaders(res: ServerResponse): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -104,30 +115,43 @@ function timingSafeEquals(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function isAuthorized(req: IncomingMessage, url: URL, expectedToken?: string): boolean {
+function isAuthorized(req: IncomingMessage, expectedToken?: string): boolean {
   if (!expectedToken) return true;
   const authHeader = req.headers.authorization || '';
   const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const customHeader = typeof req.headers['x-tabvault-token'] === 'string'
     ? req.headers['x-tabvault-token'].trim()
     : '';
-  const queryToken = url.searchParams.get('token')?.trim() || '';
-  const candidate = bearer || customHeader || queryToken;
+  const candidate = bearer || customHeader;
   if (!candidate) return false;
   return timingSafeEquals(candidate, expectedToken);
 }
 
-function serveStaticFile(webDir: string, pathname: string, res: ServerResponse): boolean {
-  const cleanRel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  const resolved = path.resolve(webDir, cleanRel);
-  if (!resolved.startsWith(path.resolve(webDir))) {
+function serveStaticFile(
+  webDir: string,
+  pathname: string,
+  method: string,
+  res: ServerResponse,
+): boolean {
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+  if (decodedPath.includes('\0')) return false;
+
+  const webRoot = path.resolve(webDir);
+  const cleanRel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+  const resolved = path.resolve(webRoot, cleanRel);
+  if (resolved !== webRoot && !resolved.startsWith(webRoot + path.sep)) {
     return false;
   }
 
   let filePath = resolved;
   if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     // SPA fallback for non-API routes
-    filePath = path.join(webDir, 'index.html');
+    filePath = path.join(webRoot, 'index.html');
     if (!fs.existsSync(filePath)) return false;
   }
 
@@ -135,8 +159,20 @@ function serveStaticFile(webDir: string, pathname: string, res: ServerResponse):
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
   const content = fs.readFileSync(filePath);
   setCommonHeaders(res);
-  res.writeHead(200, { 'Content-Type': contentType });
-  res.end(content);
+  const headers: Record<string, string | number> = {
+    'Content-Type': contentType,
+    'Content-Length': content.byteLength,
+  };
+  if (ext === '.html') {
+    headers['Content-Security-Policy'] =
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'";
+  }
+  res.writeHead(200, headers);
+  if (method === 'HEAD') {
+    res.end();
+  } else {
+    res.end(content);
+  }
   return true;
 }
 
@@ -158,23 +194,32 @@ export function createTabVaultServer(options: TabVaultServerOptions): http.Serve
         return;
       }
 
-      // Public health endpoint (exposes whether auth token is enabled)
-      if (method === 'GET' && pathname === '/api/health') {
-        const stats = store.getStats();
-        sendJson(res, 200, {
+      // Public health endpoint (omits vault counts when token auth is enabled)
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/api/health') {
+        const payload: Record<string, unknown> = {
           status: 'ok',
           service: 'tab-vault',
-          version: '1.0.0',
+          version: SERVER_VERSION,
           authRequired: Boolean(token),
-          workspaces: stats.totalWorkspaces,
-          tabs: stats.totalTabs,
+        };
+        if (!token) {
+          const stats = store.getStats();
+          payload.workspaces = stats.totalWorkspaces;
+          payload.tabs = stats.totalTabs;
+        }
+        setCommonHeaders(res);
+        const body = JSON.stringify(payload);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
         });
+        res.end(method === 'HEAD' ? undefined : body);
         return;
       }
 
       // All other /api/* endpoints require auth if token is configured
       if (pathname.startsWith('/api/')) {
-        if (!isAuthorized(req, url, token)) {
+        if (!isAuthorized(req, token)) {
           sendJson(res, 401, {
             error: 'Unauthorized',
             message: 'Missing or invalid Bearer / X-TabVault-Token.',
@@ -447,7 +492,7 @@ export function createTabVaultServer(options: TabVaultServerOptions): http.Serve
 
       // Serve Web Dashboard static assets
       if (method === 'GET' || method === 'HEAD') {
-        if (serveStaticFile(webDir, pathname, res)) {
+        if (serveStaticFile(webDir, pathname, method, res)) {
           return;
         }
       }
@@ -456,9 +501,15 @@ export function createTabVaultServer(options: TabVaultServerOptions): http.Serve
     } catch (err) {
       const error = err as Error & { statusCode?: number };
       const status =
-        error.statusCode || (error instanceof SyntaxError ? 400 : 500);
+        error.statusCode ||
+        (error instanceof SyntaxError || error instanceof URIError ? 400 : 500);
       sendJson(res, status, {
-        error: status === 400 ? 'Invalid JSON payload' : error.message || 'Internal Server Error',
+        error:
+          error instanceof SyntaxError
+            ? 'Invalid JSON payload'
+            : error instanceof URIError
+              ? 'Malformed URL encoding'
+              : error.message || 'Internal Server Error',
       });
     }
   });

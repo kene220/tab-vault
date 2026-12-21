@@ -164,3 +164,41 @@ test('Markdown & Netscape Bookmark HTML export/import round-trip', () => {
   assert.equal(imported[0].tabs.length, 1);
   assert.equal(imported[0].tabs[0].url, 'https://caddyserver.com/docs/');
 });
+
+test('sanitizes unsafe URLs, CSS colors, Markdown parentheses URLs, and single-quoted Netscape HTML', () => {
+  const ws = normalizeWorkspace({
+    id: 'ws_sec',
+    name: 'Security Check',
+    color: 'red; background-image: url(evil)',
+    tabs: [
+      {
+        id: 'bad',
+        url: 'javascript:alert(1)',
+        title: 'Bad',
+        domain: 'bad',
+        position: 0,
+        savedAt: '2026-12-21T00:00:00.000Z',
+      },
+      {
+        id: 'wiki',
+        url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)',
+        title: 'Rust [Lang]',
+        domain: 'en.wikipedia.org',
+        position: 1,
+        savedAt: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+
+  assert.equal(ws.color, '#6366f1');
+  assert.equal(ws.tabs.length, 1);
+  assert.equal(ws.tabs[0].id, 'wiki');
+
+  const md = exportWorkspaceToMarkdown(ws);
+  assert.match(md, /\[Rust \\\[Lang\\\]\]\(<https:\/\/en\.wikipedia\.org\/wiki\/Rust_\(programming_language\)>\)/);
+
+  const singleQuoted = `<DL><H3>Single</H3><DL><A HREF='https://example.org/a' ADD_DATE='1700000000000'>Example</A></DL></DL>`;
+  const parsed = importNetscapeHtmlToWorkspaces(singleQuoted);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].tabs[0].url, 'https://example.org/a');
+});

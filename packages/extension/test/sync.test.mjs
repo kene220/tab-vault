@@ -132,3 +132,89 @@ test('WebDAV sync handles initial 404 and subsequent E2EE merge', async () => {
   assert.equal(out.bundle.workspaces.length, 1);
   assert.equal(JSON.parse(remoteBody).encrypted, true);
 });
+
+test('GitHub sync falls back to Git Blobs API when Contents API omits content (>1MB file)', async () => {
+  const remotePayload = {
+    schemaVersion: 1,
+    exportedAt: '2026-12-21T09:00:00.000Z',
+    workspaces: [
+      {
+        id: 'ws_large_remote',
+        name: 'Large Remote Vault',
+        tags: ['archive'],
+        groups: [],
+        tabs: [
+          {
+            id: 't_big',
+            url: 'https://sqlite.org/wal.html',
+            title: 'SQLite WAL',
+            domain: 'sqlite.org',
+            position: 0,
+            savedAt: '2026-12-21T09:00:00.000Z',
+          },
+        ],
+        createdAt: '2026-12-21T09:00:00.000Z',
+        updatedAt: '2026-12-21T09:00:00.000Z',
+      },
+    ],
+  };
+
+  let blobFetched = false;
+  const mockFetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const u = String(url);
+    if (method === 'GET' && u.includes('/contents/')) {
+      return new Response(
+        JSON.stringify({ sha: 'large_blob_sha', content: '', encoding: 'none' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (method === 'GET' && u.includes('/git/blobs/large_blob_sha')) {
+      blobFetched = true;
+      return new Response(
+        JSON.stringify({
+          sha: 'large_blob_sha',
+          encoding: 'base64',
+          content: Buffer.from(JSON.stringify(remotePayload), 'utf8').toString('base64'),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (method === 'PUT' && u.includes('/contents/')) {
+      return new Response(JSON.stringify({ content: { sha: 'new_sha' } }), { status: 200 });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const out = await syncWithGitHub(
+    {
+      schemaVersion: 1,
+      exportedAt: '2026-12-21T10:00:00.000Z',
+      workspaces: [
+        {
+          id: 'ws_local_new',
+          name: 'Local Workspace',
+          tags: [],
+          groups: [],
+          tabs: [],
+          createdAt: '2026-12-21T10:00:00.000Z',
+          updatedAt: '2026-12-21T10:00:00.000Z',
+        },
+      ],
+    },
+    {
+      owner: 'kene220',
+      repo: 'private-vault',
+      branch: 'main',
+      path: 'tabvault/vault.json',
+      token: 'ghp_test',
+    },
+    'Laptop',
+    mockFetch,
+  );
+
+  assert.equal(blobFetched, true);
+  assert.equal(out.bundle.workspaces.length, 2);
+  assert.ok(out.bundle.workspaces.some((w) => w.id === 'ws_large_remote'));
+  assert.ok(out.bundle.workspaces.some((w) => w.id === 'ws_local_new'));
+});

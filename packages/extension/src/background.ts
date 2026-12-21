@@ -63,9 +63,14 @@ async function loadState(): Promise<{
     STORAGE_KEYS.STATUS,
   ]);
   const bundle = (data[STORAGE_KEYS.BUNDLE] as VaultBundle | undefined) || defaultBundle();
-  const config = {
-    ...defaultSyncConfig(),
-    ...((data[STORAGE_KEYS.CONFIG] as Partial<SyncConfig> | undefined) || {}),
+  const defaults = defaultSyncConfig();
+  const savedCfg = (data[STORAGE_KEYS.CONFIG] as Partial<SyncConfig> | undefined) || {};
+  const config: SyncConfig = {
+    ...defaults,
+    ...savedCfg,
+    server: { ...defaults.server!, ...(savedCfg.server || {}) },
+    github: { ...defaults.github!, ...(savedCfg.github || {}) },
+    webdav: { ...defaults.webdav!, ...(savedCfg.webdav || {}) },
   };
   const status = (data[STORAGE_KEYS.STATUS] as {
     lastSyncedAt: string | null;
@@ -205,17 +210,23 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         deviceName: config.deviceName,
       });
 
+      let savedWorkspace = workspace;
       if (appendToId) {
         const idx = bundle.workspaces.findIndex((w) => w.id === appendToId && !w.deletedAt);
         if (idx !== -1) {
           const existing = bundle.workspaces[idx];
+          const groupMap = new Map(existing.groups.map((g) => [`${g.title}::${g.color}`, g]));
+          for (const g of workspace.groups) {
+            groupMap.set(`${g.title}::${g.color}`, g);
+          }
           const mergedWs = deduplicateWorkspaceTabs({
             ...existing,
             tabs: [...existing.tabs, ...workspace.tabs],
-            groups: [...existing.groups, ...workspace.groups],
+            groups: Array.from(groupMap.values()),
             updatedAt: new Date().toISOString(),
           });
           bundle.workspaces[idx] = mergedWs;
+          savedWorkspace = mergedWs;
         } else {
           bundle.workspaces.unshift(workspace);
         }
@@ -230,7 +241,7 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (config.mode !== 'local') {
         try {
           const synced = await performSync();
-          return { ok: true, workspace, bundle: synced.bundle, status: synced.status };
+          return { ok: true, workspace: savedWorkspace, bundle: synced.bundle, status: synced.status };
         } catch (err) {
           syncStatus = {
             lastSyncedAt: null,
@@ -238,7 +249,7 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           };
         }
       }
-      return { ok: true, workspace, bundle, status: syncStatus };
+      return { ok: true, workspace: savedWorkspace, bundle, status: syncStatus };
     }
 
     if (type === 'RESTORE_WORKSPACE') {

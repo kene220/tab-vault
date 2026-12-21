@@ -17,11 +17,12 @@ export interface SyncOutcome {
 
 function encodeUtf8Base64(text: string): string {
   const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  const chunks: string[] = [];
+  const CHUNK_SIZE = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK_SIZE)));
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
 }
 
 function decodeUtf8Base64(b64: string): string {
@@ -137,10 +138,29 @@ export async function syncWithGitHub(
   });
 
   if (getRes.ok) {
-    const fileMeta = (await getRes.json()) as { sha?: string; content?: string };
+    const fileMeta = (await getRes.json()) as {
+      sha?: string;
+      content?: string;
+      encoding?: string;
+    };
     remoteSha = fileMeta.sha;
-    if (fileMeta.content) {
-      const parsed = JSON.parse(decodeUtf8Base64(fileMeta.content));
+    let rawContentB64 = fileMeta.content || '';
+
+    // GitHub Contents API omits `content` (encoding: "none") for files > 1 MB;
+    // fall back to the Git Blobs API so large vaults never silently overwrite remote data.
+    if ((!rawContentB64 || fileMeta.encoding === 'none') && remoteSha) {
+      const blobUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(remoteSha)}`;
+      const blobRes = await fetchImpl(blobUrl, { method: 'GET', headers: authHeaders });
+      if (!blobRes.ok) {
+        const errText = await blobRes.text().catch(() => '');
+        throw new Error(`GitHub blob read failed (${blobRes.status}): ${errText}`);
+      }
+      const blobData = (await blobRes.json()) as { content?: string };
+      rawContentB64 = blobData.content || '';
+    }
+
+    if (rawContentB64) {
+      const parsed = JSON.parse(decodeUtf8Base64(rawContentB64));
       remoteBundle = await decodePossiblyEncryptedBundle(parsed, config.passphrase);
     }
   } else if (getRes.status !== 404) {

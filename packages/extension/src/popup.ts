@@ -1,4 +1,10 @@
-import { exportWorkspaceToMarkdown, type SyncConfig, type VaultBundle, type Workspace } from '@tabvault/shared';
+import {
+  exportWorkspaceToMarkdown,
+  isSafeHttpUrl,
+  type SyncConfig,
+  type VaultBundle,
+  type Workspace,
+} from '@tabvault/shared';
 import { getBrowser } from './browser.js';
 
 const api = getBrowser();
@@ -80,44 +86,72 @@ function renderSpaces(workspaces: Workspace[]) {
 
   list.querySelectorAll('[data-restore-new]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const id = (btn as HTMLElement).dataset.restoreNew!;
-      const res = await send<{ restoredCount: number }>({
-        type: 'RESTORE_WORKSPACE',
-        workspaceId: id,
-        inNewWindow: true,
-      });
-      setStatus(`Restored ${res.restoredCount} tabs in a new window`);
+      try {
+        const id = (btn as HTMLElement).dataset.restoreNew!;
+        const res = await send<{ restoredCount: number }>({
+          type: 'RESTORE_WORKSPACE',
+          workspaceId: id,
+          inNewWindow: true,
+        });
+        setStatus(`Restored ${res.restoredCount} tabs in a new window`);
+      } catch (err) {
+        setStatus(err instanceof Error ? err.message : String(err), true);
+      }
     });
   });
 
   list.querySelectorAll('[data-restore-cur]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const id = (btn as HTMLElement).dataset.restoreCur!;
-      const res = await send<{ restoredCount: number }>({
-        type: 'RESTORE_WORKSPACE',
-        workspaceId: id,
-        inNewWindow: false,
-      });
-      setStatus(`Restored ${res.restoredCount} tabs in current window`);
+      try {
+        const id = (btn as HTMLElement).dataset.restoreCur!;
+        const res = await send<{ restoredCount: number }>({
+          type: 'RESTORE_WORKSPACE',
+          workspaceId: id,
+          inNewWindow: false,
+        });
+        setStatus(`Restored ${res.restoredCount} tabs in current window`);
+      } catch (err) {
+        setStatus(err instanceof Error ? err.message : String(err), true);
+      }
     });
   });
 
   list.querySelectorAll('[data-copy-md]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const id = (btn as HTMLElement).dataset.copyMd!;
-      const ws = workspaces.find((w) => w.id === id);
-      if (!ws) return;
-      await navigator.clipboard.writeText(exportWorkspaceToMarkdown(ws));
-      setStatus(`Copied "${ws.name}" as Markdown`);
+      try {
+        const id = (btn as HTMLElement).dataset.copyMd!;
+        const ws = workspaces.find((w) => w.id === id);
+        if (!ws) return;
+        await navigator.clipboard.writeText(exportWorkspaceToMarkdown(ws));
+        setStatus(`Copied "${ws.name}" as Markdown`);
+      } catch (err) {
+        setStatus(err instanceof Error ? err.message : String(err), true);
+      }
     });
   });
 
   list.querySelectorAll('[data-delete-ws]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const id = (btn as HTMLElement).dataset.deleteWs!;
-      await send({ type: 'DELETE_WORKSPACE', workspaceId: id });
-      setStatus('Workspace deleted');
-      await hydrate();
+      const el = btn as HTMLButtonElement;
+      if (el.dataset.armed !== '1') {
+        el.dataset.armed = '1';
+        el.textContent = 'Confirm?';
+        setTimeout(() => {
+          if (el.isConnected && el.dataset.armed === '1') {
+            el.dataset.armed = '0';
+            el.textContent = 'Delete';
+          }
+        }, 3000);
+        return;
+      }
+      try {
+        const id = el.dataset.deleteWs!;
+        await send({ type: 'DELETE_WORKSPACE', workspaceId: id });
+        setStatus('Workspace deleted');
+        await hydrate();
+      } catch (err) {
+        setStatus(err instanceof Error ? err.message : String(err), true);
+      }
     });
   });
 }
@@ -134,7 +168,7 @@ function renderSearchHits(hits: Array<{ workspace: Workspace; tab: Workspace['ta
       ({ workspace, tab }) => `
       <div class="card">
         <div class="card-top">
-          <a class="card-title" href="${escapeHtml(tab.url)}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none;">
+          <a class="card-title" href="${escapeHtml(isSafeHttpUrl(tab.url) ? tab.url : '#')}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none;">
             ${escapeHtml(tab.title)}
           </a>
         </div>
@@ -292,11 +326,15 @@ function init() {
   });
 
   $('saveSyncBtn').addEventListener('click', async () => {
-    const config = readSyncForm();
-    await send({ type: 'SAVE_SYNC_CONFIG', config });
-    currentConfig = config;
-    populateSyncForm(config);
-    setStatus('Sync configuration saved');
+    try {
+      const config = readSyncForm();
+      await send({ type: 'SAVE_SYNC_CONFIG', config });
+      currentConfig = config;
+      populateSyncForm(config);
+      setStatus('Sync configuration saved');
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : String(err), true);
+    }
   });
 
   const triggerSync = async () => {

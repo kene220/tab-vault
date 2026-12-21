@@ -52,7 +52,9 @@ export function exportWorkspaceToMarkdown(workspace: Workspace): string {
     lines.push('');
     for (const tab of tabs) {
       const pinPrefix = tab.pinned ? '📌 ' : '';
-      lines.push(`- ${pinPrefix}[${tab.title.replace(/\]/g, '\\]')}](${tab.url}) *(${tab.domain})*`);
+      const safeTitle = tab.title.replace(/([\[\]])/g, '\\$1');
+      const safeMdUrl = /[()\s<>]/.test(tab.url) ? `<${tab.url.replace(/[<>]/g, '')}>` : tab.url;
+      lines.push(`- ${pinPrefix}[${safeTitle}](${safeMdUrl}) *(${tab.domain})*`);
       if (tab.note && tab.note.trim()) {
         lines.push(`  - **Note:** ${tab.note.trim()}`);
       }
@@ -135,15 +137,21 @@ export function importNetscapeHtmlToWorkspaces(html: string): Workspace[] {
     }
     if (match[2] !== undefined && match[3] !== undefined) {
       const attrs = match[2];
-      const hrefMatch = /HREF="([^"]+)"/i.exec(attrs);
+      const hrefMatch = /HREF=(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
       if (!hrefMatch) continue;
-      const url = unescapeHtml(hrefMatch[1]).trim();
+      const url = unescapeHtml(hrefMatch[1] || hrefMatch[2] || '').trim();
       if (!/^https?:\/\//i.test(url)) continue;
 
-      const addDateMatch = /ADD_DATE="(\d+)"/i.exec(attrs);
-      const savedAt = addDateMatch
-        ? new Date(Number(addDateMatch[1]) * 1000).toISOString()
-        : new Date().toISOString();
+      const addDateMatch = /ADD_DATE=(?:"(\d+)"|'(\d+)'|(\d+))/i.exec(attrs);
+      let savedAt = new Date().toISOString();
+      if (addDateMatch) {
+        const rawNum = Number(addDateMatch[1] || addDateMatch[2] || addDateMatch[3]);
+        const ms = rawNum > 1e12 ? rawNum : rawNum * 1000;
+        const parsed = new Date(ms);
+        if (!Number.isNaN(parsed.getTime()) && parsed.getUTCFullYear() >= 1990 && parsed.getUTCFullYear() <= 2100) {
+          savedAt = parsed.toISOString();
+        }
+      }
       const title = unescapeHtml(match[3].replace(/<[^>]+>/g, '').trim()) || url;
       const folder = folderStack[folderStack.length - 1] || 'Imported Bookmarks';
 

@@ -1,5 +1,5 @@
 import type { SavedTab, VaultBundle, Workspace } from './types.js';
-import { normalizeWorkspace } from './utils.js';
+import { normalizeUrl, normalizeWorkspace } from './utils.js';
 
 export interface MergeResult {
   merged: VaultBundle;
@@ -92,7 +92,7 @@ export function deduplicateWorkspaceTabs(workspace: Workspace): Workspace {
   const deduped: SavedTab[] = [];
 
   for (const tab of workspace.tabs) {
-    const key = tab.url.trim().replace(/#.*$/, '');
+    const key = normalizeUrl(tab.url);
     const existingIdx = seen.get(key);
     if (existingIdx === undefined) {
       seen.set(key, deduped.length);

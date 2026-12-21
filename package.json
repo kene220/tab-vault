@@ -1,6 +1,6 @@
 {
   "name": "tab-vault",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Zero-ops self-hosted & Git/WebDAV-synced cross-browser research workspace and full-text tab archive",
   "type": "module",

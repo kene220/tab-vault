@@ -160,3 +160,112 @@ test('HTTP API CRUD, Auth enforcement, Sync merge, Import & Export', async () =>
     await env.close();
   }
 });
+
+test('FTS5 snippets escape raw HTML (no stored XSS), composite tab keys work, and SQL tag filter paginates accurately', () => {
+  const store = new TabVaultStore(':memory:');
+
+  // 1. Stored XSS attempt in archived contentText
+  store.upsertWorkspace({
+    id: 'ws_xss',
+    name: 'XSS Test',
+    tags: ['sec'],
+    tabs: [
+      {
+        id: 'tab_shared_id',
+        url: 'https://example.com/xss',
+        title: 'XSS Page',
+        contentText: 'Before <img src=x onerror=alert(1)> SQLiteFTSTarget <script>evil()</script> after',
+      },
+    ],
+  });
+
+  const hits = store.search({ q: 'SQLiteFTSTarget' });
+  assert.equal(hits.length, 1);
+  assert.match(hits[0].snippet, /<mark>SQLiteFTSTarget<\/mark>/);
+  assert.doesNotMatch(hits[0].snippet, /<img\b/i);
+  assert.doesNotMatch(hits[0].snippet, /<script\b/i);
+  assert.match(hits[0].snippet, /&lt;img/);
+
+  // 2. Duplicate tab ID across two different workspaces does not collide
+  store.upsertWorkspace({
+    id: 'ws_second',
+    name: 'Second Workspace',
+    tags: ['needle'],
+    tabs: [
+      {
+        id: 'tab_shared_id',
+        url: 'https://example.com/second',
+        title: 'Same Tab ID Different Space',
+        contentText: 'unique marker alpha',
+      },
+    ],
+  });
+  assert.equal(store.getWorkspace('ws_xss').tabs.length, 1);
+  assert.equal(store.getWorkspace('ws_second').tabs.length, 1);
+
+  // 3. Many newer untagged workspaces do not push a tagged workspace out of SQL LIMIT
+  for (let i = 0; i < 30; i++) {
+    store.upsertWorkspace({
+      id: `ws_noise_${i}`,
+      name: `Noise ${i}`,
+      tags: ['noise'],
+      tabs: [{ url: `https://noise.example/${i}`, title: `Noise ${i}` }],
+    });
+  }
+  const tagHits = store.search({ q: '', tag: 'needle', limit: 5 });
+  assert.equal(tagHits.length, 1);
+  assert.equal(tagHits[0].workspaceId, 'ws_second');
+
+  store.close();
+});
+
+test('HTTP security hardening: no query token, CSP headers, HEAD support, 400 on bad URI & unsafe URL', async () => {
+  const env = await startTestServer('hardened-secret');
+  try {
+    // Health endpoint hides counts when auth is enabled
+    const health = await (await fetch(`${env.baseUrl}/api/health`)).json();
+    assert.equal(health.authRequired, true);
+    assert.equal(health.workspaces, undefined);
+
+    // Query ?token= must be rejected
+    const qRes = await fetch(`${env.baseUrl}/api/workspaces?token=hardened-secret`);
+    assert.equal(qRes.status, 401);
+
+    // Malformed percent-encoding returns 400 instead of 500
+    const badUriRes = await fetch(`${env.baseUrl}/api/workspaces/%E0%A4%A`, {
+      headers: { Authorization: 'Bearer hardened-secret' },
+    });
+    assert.equal(badUriRes.status, 400);
+
+    // HEAD / returns 200 with CSP and X-Frame-Options and empty body
+    const headRes = await fetch(`${env.baseUrl}/`, { method: 'HEAD' });
+    assert.equal(headRes.status, 200);
+    assert.ok(headRes.headers.get('content-security-policy'));
+    assert.equal(headRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(await headRes.text(), '');
+
+    // Reject javascript: tab URL on append
+    const created = await (
+      await fetch(`${env.baseUrl}/api/workspaces`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer hardened-secret',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Safe Space', tabs: [] }),
+      })
+    ).json();
+
+    const jsTabRes = await fetch(`${env.baseUrl}/api/workspaces/${created.workspace.id}/tabs`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer hardened-secret',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ tab: { url: 'javascript:alert(1)', title: 'Nope' } }),
+    });
+    assert.equal(jsTabRes.status, 400);
+  } finally {
+    await env.close();
+  }
+});

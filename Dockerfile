@@ -1,12 +1,12 @@
 FROM node:24-alpine AS builder
 WORKDIR /app
 
-COPY package.json tsconfig.json ./
+COPY package.json package-lock.json tsconfig.json ./
 COPY packages/shared/package.json packages/shared/tsconfig.json ./packages/shared/
 COPY packages/server/package.json packages/server/tsconfig.json ./packages/server/
 COPY packages/extension/package.json packages/extension/tsconfig.json ./packages/extension/
 
-RUN npm install
+RUN npm ci
 
 COPY packages/shared/src ./packages/shared/src
 COPY packages/server/src ./packages/server/src
@@ -22,10 +22,10 @@ ENV PORT=8787
 ENV TABVAULT_DB=/data/tabvault.db
 
 COPY package.json ./
-COPY packages/shared/package.json ./packages/shared/
-COPY packages/shared/dist ./packages/shared/dist
-COPY packages/server/package.json ./packages/server/
-COPY packages/server/dist ./packages/server/dist
+COPY --from=builder /app/packages/shared/package.json ./node_modules/@tabvault/shared/package.json
+COPY --from=builder /app/packages/shared/dist ./node_modules/@tabvault/shared/dist
+COPY --from=builder /app/packages/server/package.json ./packages/server/package.json
+COPY --from=builder /app/packages/server/dist ./packages/server/dist
 COPY web ./web
 
 RUN mkdir -p /data && chown -R node:node /data /app

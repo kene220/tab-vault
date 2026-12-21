@@ -1,7 +1,7 @@
 services:
   tabvault:
     build: .
-    image: ghcr.io/kene220/tab-vault:latest
+    image: tab-vault:latest
     container_name: tab-vault
     restart: unless-stopped
     ports:

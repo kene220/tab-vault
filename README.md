@@ -147,7 +147,7 @@ npm install
 npm run typecheck          # Strict TypeScript check across all packages
 npm run build              # Build shared, server, and Chrome/Firefox MV3 extensions
 npm test                   # Run unit + SQLite FTS5 + HTTP API + E2EE sync tests
-npm run package:extension  # Output release/tabvault-{chrome,firefox}-v1.0.0.zip
+npm run package:extension  # Output release/tabvault-{chrome,firefox}-v<version>.zip
 ```
 
 ---

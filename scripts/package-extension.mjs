@@ -93,9 +93,12 @@ function createZip(sourceDir, outZipPath) {
   fs.writeFileSync(outZipPath, Buffer.concat([...localParts, centralDir, eocd]));
 }
 
+const rootPkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const version = rootPkg.version || '1.0.1';
+
 for (const browser of ['chrome', 'firefox']) {
   const src = path.join(root, 'packages/extension/dist', browser);
-  const dest = path.join(releaseDir, `tabvault-${browser}-v1.0.0.zip`);
+  const dest = path.join(releaseDir, `tabvault-${browser}-v${version}.zip`);
   createZip(src, dest);
   console.log(`[TabVault] Packaged ${path.relative(root, dest)}`);
 }
